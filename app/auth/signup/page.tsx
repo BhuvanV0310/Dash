@@ -1,5 +1,6 @@
 "use client";
 import React, { useState } from "react";
+import Papa from 'papaparse';
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
@@ -10,7 +11,7 @@ import Link from "next/link";
 type Branch = {
   name: string;
   location: string;
-  reviewLink: string;
+    reviewFile?: File | null;
   contactNo: string;
 };
 
@@ -26,7 +27,11 @@ export default function SignupPage() {
     confirmPassword: "",
   });
   const [branchType, setBranchType] = useState<"single" | "multiple">("single");
-  const [branches, setBranches] = useState<Branch[]>([{ name: "", location: "", reviewLink: "", contactNo: "" }]);
+  const [branches, setBranches] = useState<Branch[]>([{ name: "", location: "", reviewFile: null, contactNo: "" }]);
+  const [parsingStatus, setParsingStatus] = useState<string | null>(null);
+  const [previewTop, setPreviewTop] = useState<any[] | null>(null);
+  const [parsingPreview, setParsingPreview] = useState(false);
+  const [fileValidations, setFileValidations] = useState<Record<number, any>>({});
   const [numBranches, setNumBranches] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,8 +45,130 @@ export default function SignupPage() {
   // Branch form handlers
   const handleBranchChange = (idx: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const updated = [...branches];
-    updated[idx][e.target.name as keyof Branch] = e.target.value;
+    // handle file separately
+    if (e.target.type === 'file') {
+      const file = (e.target as HTMLInputElement).files?.[0] ?? null;
+      // validate file size (max 5MB)
+      if (file && file.size > 5 * 1024 * 1024) {
+        setError('File too large. Maximum allowed size is 5MB per CSV.');
+        updated[idx].reviewFile = null;
+        setBranches(updated);
+        return;
+      }
+      updated[idx].reviewFile = file;
+      setBranches(updated);
+
+      // auto-parse to generate a preview (client-side) and call server validator
+      if (file) {
+        setParsingPreview(true);
+        setParsingStatus('Generating preview from uploaded CSV(s)...');
+        // client-side preview
+        generateTopWorstFromFiles(updated, 5)
+          .then(list => setPreviewTop(list))
+          .catch(err => console.error('Preview parse error', err))
+          .finally(() => setParsingPreview(false));
+
+        // server-side quick validation
+        (async () => {
+          try {
+            const fd2 = new FormData();
+            fd2.append('file', file, file.name);
+            const res = await fetch('/api/validate-upload', { method: 'POST', body: fd2 });
+            const json = await res.json().catch(() => null);
+            if (json && json.success && json.results) {
+              const keys = Object.keys(json.results);
+              const fileRes = json.results[keys[0]];
+              // store per-branch validation
+              setFileValidations(prev => ({ ...prev, [idx]: fileRes }));
+              // attach validation to previewTop entries
+              setPreviewTop(prev => {
+                const mapped = (prev || []).map(p => ({ ...p, _validation: fileRes }));
+                return mapped.length ? mapped : prev;
+              });
+            }
+          } catch (err) {
+            console.error('validate-upload error', err);
+          } finally {
+            setParsingStatus(null);
+          }
+        })();
+      } else {
+        // file removed
+        setPreviewTop(null);
+      }
+    } else {
+      updated[idx][e.target.name as keyof Branch] = e.target.value as any;
+      setBranches(updated);
+    }
+  };
+
+  const handleRemoveFile = (idx: number) => {
+    const updated = [...branches];
+    updated[idx].reviewFile = null;
     setBranches(updated);
+    // recompute preview from remaining files
+    setParsingPreview(true);
+    setParsingStatus('Updating preview...');
+    generateTopWorstFromFiles(updated, 5)
+      .then(list => setPreviewTop(list))
+      .catch(err => console.error('Preview update error', err))
+      .finally(() => {
+        setParsingPreview(false);
+        setParsingStatus(null);
+      });
+  };
+
+  // Apply a header mapping for a branch's uploaded file by renaming the chosen column to 'text'
+  const applyHeaderMapping = async (branchIdx: number, selectedColumn: string) => {
+    const b = branches[branchIdx];
+    if (!b || !b.reviewFile) return;
+    try {
+      // Send file and mapping hint to server to perform robust mapping there
+      setParsingStatus('Requesting server-side header mapping...');
+      const mfd = new FormData();
+      mfd.append('file', b.reviewFile as File, b.reviewFile.name);
+      mfd.append('mapFrom', selectedColumn);
+      const mapRes = await fetch('/api/map-upload', { method: 'POST', body: mfd });
+      const mapJson = await mapRes.json().catch(() => null);
+      if (!mapJson || !mapJson.success || !mapJson.mappedCsv) {
+        setError(mapJson?.message || 'Mapping failed on server');
+        setParsingStatus(null);
+        return;
+      }
+
+      const mappedCsvText = mapJson.mappedCsv as string;
+      const newBlob = new Blob([mappedCsvText], { type: b.reviewFile.type || 'text/csv' });
+      const newFile = new File([newBlob], b.reviewFile.name.replace(/\.csv$/i, '') + '-mapped.csv', { type: b.reviewFile.type || 'text/csv' });
+      const updated = [...branches];
+      updated[branchIdx].reviewFile = newFile;
+      setBranches(updated);
+      // clear old validation and regenerate preview/validate again
+      setFileValidations(prev => { const copy = { ...prev }; delete copy[branchIdx]; return copy; });
+      setParsingStatus('Re-validating mapped file...');
+      setParsingPreview(true);
+      // client preview
+      generateTopWorstFromFiles(updated, 5)
+        .then(list => setPreviewTop(list))
+        .catch(err => console.error('Preview parse error', err))
+        .finally(() => setParsingPreview(false));
+
+      // server validation
+      const vfd = new FormData();
+      vfd.append('file', newFile, newFile.name);
+      const res = await fetch('/api/validate-upload', { method: 'POST', body: vfd });
+      const vjson = await res.json().catch(() => null);
+      if (vjson && vjson.success && vjson.results) {
+        const keys = Object.keys(vjson.results);
+        const fileRes = vjson.results[keys[0]];
+        setFileValidations(prev => ({ ...prev, [branchIdx]: fileRes }));
+        setPreviewTop(prev => (prev || []).map(p => ({ ...p, _validation: fileRes })));
+      }
+    } catch (err) {
+      console.error('applyHeaderMapping error', err);
+      setError('Could not apply header mapping.');
+    } finally {
+      setParsingStatus(null);
+    }
   };
 
   // Step 1 validation
@@ -61,13 +188,13 @@ export default function SignupPage() {
   // Step 2 branch count handler
   const handleNumBranches = (n: number) => {
     setNumBranches(n);
-    setBranches(Array(n).fill({ name: "", location: "", reviewLink: "", contactNo: "" }));
+    setBranches(Array.from({ length: n }, () => ({ name: "", location: "", reviewFile: null, contactNo: "" })));
   };
 
   // Step 2 validation
   const validateBranches = () => {
     for (const b of branches) {
-      if (!b.name || !b.location || !b.reviewLink || !b.contactNo) return "All branch fields are required.";
+      if (!b.name || !b.location || !b.contactNo) return "All branch fields are required.";
     }
     return null;
   };
@@ -87,13 +214,89 @@ export default function SignupPage() {
     if (err) return setError(err);
     setLoading(true);
     try {
-      const payload = {
-        ...company,
-        branches,
-      };
+      // If any branch has a file, build FormData
+      const fd = new FormData();
+      let useForm = false;
+      fd.append('company', JSON.stringify(company));
+      fd.append('branchesMeta', JSON.stringify(branches.map(b => ({ name: b.name, location: b.location, contactNo: b.contactNo }))));
+      branches.forEach((b, i) => {
+        if ((b as any).reviewFile) {
+          fd.append(`review_${i}`, (b as any).reviewFile as File);
+          useForm = true;
+        }
+      });
+
+      // If files are present, do a server-side quick validation before registering
+      if (useForm) {
+        try {
+          setParsingStatus('Validating uploaded CSV files...');
+          const vfd = new FormData();
+          branches.forEach((b, i) => {
+            if (b.reviewFile) vfd.append(`file_${i}`, b.reviewFile as File, b.reviewFile.name);
+          });
+          const vres = await fetch('/api/validate-upload', { method: 'POST', body: vfd });
+          const vjson = await vres.json().catch(() => null);
+          if (!vjson || !vjson.success) {
+            setParsingStatus(null);
+            setError('Server validation failed. Please check your CSV files and try again.');
+            setLoading(false);
+            return;
+          }
+          // collect failing files
+          const invalid: string[] = [];
+          for (const k of Object.keys(vjson.results || {})) {
+            const r = vjson.results[k];
+            if (!r.ok) invalid.push(`${r.name || k}: ${r.hasTextColumn ? 'size' : 'missing text column'}`);
+          }
+          if (invalid.length) {
+            setParsingStatus(null);
+            setError(`Validation error in uploaded files: ${invalid.join('; ')}`);
+            setLoading(false);
+            return;
+          }
+          setParsingStatus(null);
+        } catch (err) {
+          console.error('validation submit error', err);
+          setParsingStatus(null);
+          setError('Could not validate uploaded files. Please try again.');
+          setLoading(false);
+          return;
+        }
+      }
+
+      const payload = useForm ? fd : { ...company, branches };
       const res = await registerUser(payload);
       if (res.success) {
         setSuccess("Registration successful! You can now login.");
+        // If files were uploaded, ask server to process them; fallback to client-side parsing
+        if (useForm && typeof window !== 'undefined') {
+          try {
+            setParsingStatus('Uploading files for processing...');
+            const procRes = await fetch('/api/process-upload', { method: 'POST', body: fd });
+            const procJson = await procRes.json().catch(() => null);
+            if (procJson && procJson.success && procJson.data) {
+              localStorage.setItem('top_worst_reviews', JSON.stringify(procJson.data));
+              if (procJson.chart) localStorage.setItem('chart_data', JSON.stringify(procJson.chart));
+              if (procJson.urls) localStorage.setItem('company_data_url', JSON.stringify(procJson.urls));
+            } else {
+              // fallback to local parsing
+              setParsingStatus('Server processing failed, parsing locally...');
+              const localTop = await generateTopWorstFromFiles(branches);
+              localStorage.setItem('top_worst_reviews', JSON.stringify(localTop));
+            }
+          } catch (err) {
+            // fallback to local parsing
+            try {
+              setParsingStatus('Server error, parsing locally...');
+              const localTop = await generateTopWorstFromFiles(branches);
+              localStorage.setItem('top_worst_reviews', JSON.stringify(localTop));
+            } catch (inner) {
+              // ignore
+            }
+          } finally {
+            setParsingStatus(null);
+          }
+        }
       } else {
         setError(res.message || "Registration failed");
       }
@@ -309,7 +512,7 @@ export default function SignupPage() {
             {step === 2 && (
               <div className="space-y-6 animate-slide-in-left">
                 <div className="bg-blue-50 rounded-xl p-4 border border-blue-200">
-                  <Tabs value={branchType} onValueChange={v => setBranchType(v as "single" | "multiple")} className="w-full">
+                  <Tabs value={branchType} onValueChange={v => setBranchType(v as "single" | "multiple")}>
                     <TabsList className="grid w-full grid-cols-2 bg-white shadow-sm">
                       <TabsTrigger value="single" className="data-[state=active]:bg-blue-500 data-[state=active]:text-white">
                         Single Branch
@@ -369,14 +572,41 @@ export default function SignupPage() {
                           />
                         </div>
                         <div className="relative group">
-                          <Input
-                            name="reviewLink"
-                            placeholder="Review Link"
-                            value={branch.reviewLink}
-                            onChange={e => handleBranchChange(idx, e)}
-                            required
+                          <label className="block text-sm text-slate-600 mb-1">Upload reviews CSV (optional)</label>
+                          <input
+                            name="reviewFile"
+                            type="file"
+                            accept=".csv,text/csv"
+                            onChange={e => handleBranchChange(idx, e as React.ChangeEvent<HTMLInputElement>)}
                             className="h-11 bg-white border-slate-200 text-slate-800 placeholder:text-slate-500 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10 transition-all duration-300"
                           />
+                          {branch.reviewFile && (
+                            <div className="mt-2 flex items-center gap-2">
+                              <div className="text-sm text-slate-600">{branch.reviewFile.name} • {(branch.reviewFile.size/1024/1024).toFixed(2)} MB</div>
+                              <button type="button" onClick={() => handleRemoveFile(idx)} className="text-red-600 text-sm underline">Remove</button>
+                            </div>
+                          )}
+                          {/* Server validation status and mapping UI */}
+                          {fileValidations[idx] && (
+                            <div className="mt-2 text-sm">
+                              {fileValidations[idx].ok ? (
+                                <div className="text-green-600">File looks good for processing.</div>
+                              ) : (
+                                <div className="text-yellow-700">{fileValidations[idx].hasTextColumn ? 'File may be large' : 'No text column detected'}</div>
+                              )}
+                              {fileValidations[idx] && !fileValidations[idx].hasTextColumn && fileValidations[idx].columns && (
+                                <div className="mt-2 flex items-center gap-2">
+                                  <label className="text-xs text-slate-600">Map a column to text:</label>
+                                  <select className="text-sm border rounded p-1" onChange={(e) => applyHeaderMapping(idx, e.target.value)} defaultValue="">
+                                    <option value="" disabled>Select column</option>
+                                    {fileValidations[idx].columns.map((c: string) => (
+                                      <option key={c} value={c}>{c}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                         <div className="relative group">
                           <Input
@@ -392,6 +622,27 @@ export default function SignupPage() {
                     </div>
                   ))}
                 </div>
+
+                    {/* Preview of parsed top worst reviews (from uploaded files) */}
+                    {previewTop && previewTop.length > 0 && (
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 mt-4">
+                        <h4 className="text-md font-semibold text-slate-800 mb-2">Preview: Top {previewTop.length} Worst Reviews</h4>
+                        <ul className="space-y-3 max-h-48 overflow-y-auto">
+                          {previewTop.map((p, i) => (
+                            <li key={i} className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                              <div className="flex items-start justify-between">
+                                <div className="text-sm text-slate-700 font-medium">{p.branch || 'Unknown Branch'} • {p.rating ?? '—'}★</div>
+                                {p._validation && (
+                                  <div className="text-xs text-slate-500">{p._validation.hasTextColumn ? 'OK' : 'Missing text column'}</div>
+                                )}
+                              </div>
+                              <div className="text-sm text-slate-600 mt-1 line-clamp-3">{p.text}</div>
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="text-xs text-slate-500 mt-2">This preview is generated client-side from your uploaded CSV(s). Final results may differ after server processing.</div>
+                      </div>
+                    )}
 
                 <div className="flex gap-3">
                   <Button
@@ -436,6 +687,16 @@ export default function SignupPage() {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.732 16.5c-.77.833.192 2.5 1.732 2.5z"/>
                   </svg>
                   {error}
+                </div>
+              </div>
+            )}
+
+            {/* Parsing / upload status */}
+            {parsingStatus && (
+              <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 text-yellow-700 text-sm font-medium text-center">
+                <div className="flex items-center justify-center gap-2">
+                  <div className="w-4 h-4 border-2 border-yellow-500 border-t-transparent rounded-full animate-spin" />
+                  <span>{parsingStatus}</span>
                 </div>
               </div>
             )}
@@ -529,4 +790,64 @@ export default function SignupPage() {
       `}</style>
     </div>
   );
+}
+
+// --- Helper: parse uploaded CSV files client-side and return top worst reviews ---
+async function generateTopWorstFromFiles(branches: {
+  name: string;
+  location: string;
+  reviewFile?: File | null;
+  contactNo: string;
+}[], top = 20) {
+  // parsing status is managed by the component; no-op here
+  const negatives: any[] = [];
+  const negativeWords = ['bad','worst','terrible','awful','poor','horrible','disappointed','not satisfied','rude','slow','dirty','complaint'];
+
+  function scoreText(text: string) {
+    const lc = (text || '').toLowerCase();
+    let score = 0;
+    for (const w of negativeWords) if (lc.includes(w)) score -= 1;
+    return score;
+  }
+
+  for (const [i, b] of branches.entries()) {
+    if (!b.reviewFile) continue;
+    // use papa parse for robust CSV parsing
+    await new Promise<void>((resolve) => {
+      Papa.parse(b.reviewFile as File, {
+        header: true,
+        skipEmptyLines: true,
+        worker: true,
+        complete: function(results: any) {
+          const rows = results.data || [];
+          for (const r of rows) {
+            const text = (r.text || r.review || r.review_text || r.comment || r.body || '').toString();
+            if (!text) continue;
+            const score = scoreText(text);
+            const rating = r.rating ? Number(r.rating) : null;
+            negatives.push({
+              branch: b.name || null,
+              rating,
+              text,
+              sentiment: score < 0 ? 'negative' : 'neutral',
+              sentiment_score: score < 0 ? -Math.abs(score) : 0,
+            });
+          }
+          resolve();
+        },
+        error: function(err: any) {
+          console.error('PapaParse error', err);
+          resolve();
+        }
+      });
+    });
+  }
+
+  negatives.sort((a, b) => {
+    if ((a.sentiment_score ?? 0) !== (b.sentiment_score ?? 0)) return (a.sentiment_score ?? 0) - (b.sentiment_score ?? 0);
+    if ((a.rating ?? 0) !== (b.rating ?? 0)) return (a.rating ?? 0) - (b.rating ?? 0);
+    return 0;
+  });
+
+  return negatives.slice(0, top);
 }

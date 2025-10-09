@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 type Role = "admin" | "user";
 
@@ -126,6 +126,7 @@ const menu: MenuItem[] = [
 
 function Sidebar({ role }: SidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
 
   const handleDropdown = (label: string) => {
@@ -307,6 +308,27 @@ function Sidebar({ role }: SidebarProps) {
             <p className="text-xs text-gray-400">Active Session</p>
           </div>
           <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
+        </div>
+        <div className="mt-3 flex items-center justify-between">
+          <button
+            onClick={() => {
+              try {
+                // clear auth and cached data
+                if (typeof window !== 'undefined') {
+                  localStorage.removeItem('jwt');
+                  localStorage.removeItem('top_worst_reviews');
+                  localStorage.removeItem('chart_data');
+                  localStorage.removeItem('company_data_url');
+                  localStorage.removeItem('dashboard_view_mode');
+                }
+              } catch (e) {}
+              router.replace('/auth/login');
+            }}
+            className="text-sm font-medium text-red-400 hover:text-white bg-transparent px-3 py-2 rounded-lg border border-transparent hover:bg-red-600/10 transition"
+          >
+            Logout
+          </button>
+          <a href="/auth/login" className="text-xs text-gray-300/60">Switch Account</a>
         </div>
       </div>
 

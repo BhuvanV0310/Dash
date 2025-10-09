@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import Zoom from "react-medium-image-zoom";
 import "react-medium-image-zoom/dist/styles.css";
+import ChartComponent from "./components/Chart";
 import Sidebar from "../components/layout/sidebar";
 import { useRouter } from "next/navigation";
 
@@ -17,6 +18,28 @@ function getRoleFromJWT(token: string): "admin" | "user" | null {
 const DashboardPage = () => {
   const router = useRouter();
   const [role, setRole] = useState<"admin" | "user" | null>(null);
+  const [localTop, setLocalTop] = useState<any[] | null>(null);
+  // Persist view mode in localStorage so user's preference survives reloads
+  const [viewMode, setViewMode] = useState<'interactive' | 'static'>('interactive');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const v = localStorage.getItem('dashboard_view_mode');
+      if (v === 'interactive' || v === 'static') setViewMode(v as 'interactive' | 'static');
+    } catch (e) {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem('dashboard_view_mode', viewMode);
+    } catch (e) {
+      // ignore
+    }
+  }, [viewMode]);
 
   useEffect(() => {
     const jwt = typeof window !== "undefined" ? localStorage.getItem("jwt") : null;
@@ -32,6 +55,16 @@ const DashboardPage = () => {
     setRole(userRole);
   }, [router]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem('top_worst_reviews');
+      if (raw) setLocalTop(JSON.parse(raw));
+    } catch (err) {
+      // ignore
+    }
+  }, []);
+
   if (!role) {
     return null; // or a loading spinner
   }
@@ -46,8 +79,25 @@ const DashboardPage = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-4">
             <div className="bg-[#f5faff] rounded-lg p-4 text-center">
               <h2 className="text-xl font-bold text-[#0047ab] mb-1">Overall Sentiment</h2>
-              <p className="text-2xl font-semibold text-green-600">Positive</p>
-              <p className="text-sm text-gray-500">Majority of feedback is positive</p>
+              {localTop ? (
+                (() => {
+                  const counts: any = { positive: 0, negative: 0, neutral: 0 };
+                  for (const r of localTop) counts[(r.sentiment || 'neutral')] = (counts[(r.sentiment || 'neutral')] || 0) + 1;
+                  const total = localTop.length || 1;
+                  const majority = Object.keys(counts).reduce((a, b) => counts[a] > counts[b] ? a : b);
+                  return (
+                    <>
+                      <p className="text-2xl font-semibold text-green-600">{majority.charAt(0).toUpperCase()+majority.slice(1)}</p>
+                      <p className="text-sm text-gray-500">{Math.round((counts[majority]/total)*100*10)/10}% of uploaded feedback</p>
+                    </>
+                  )
+                })()
+              ) : (
+                <>
+                  <p className="text-2xl font-semibold text-green-600">Positive</p>
+                  <p className="text-sm text-gray-500">Majority of feedback is positive</p>
+                </>
+              )}
             </div>
             <div className="bg-[#f5faff] rounded-lg p-4 text-center">
               <h2 className="text-xl font-bold text-[#0047ab] mb-1">Negative Feedback</h2>
@@ -61,28 +111,54 @@ const DashboardPage = () => {
             </div>
           </div>
         </div>
-  <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-8">
-          <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
-            <h2 className="text-lg font-bold mb-2 text-[#0047ab]">Sentiment Distribution (Cleaned Text)</h2>
-            <Zoom>
-              <img src="/sentiment_distribution_cleaned.png" alt="Sentiment Distribution" className="max-w-full h-auto border border-gray-200 rounded cursor-pointer" />
-            </Zoom>
-            <p className="mt-2 text-sm text-gray-600 text-center">Shows the overall distribution of positive, negative, and neutral feedback.</p>
-          </div>
-          <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
-            <h2 className="text-lg font-bold mb-2 text-[#0047ab]">Sentiment by Category (Cleaned)</h2>
-            <Zoom>
-              <img src="/sentiment_by_category_cleaned.png" alt="Sentiment by Category" className="max-w-full h-auto border border-gray-200 rounded cursor-pointer" />
-            </Zoom>
-            <p className="mt-2 text-sm text-gray-600 text-center">Breakdown of sentiment across different business categories.</p>
-          </div>
-          <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
-            <h2 className="text-lg font-bold mb-2 text-[#0047ab]">Sentiment by Rating (Cleaned)</h2>
-            <Zoom>
-              <img src="/sentiment_by_rating_cleaned.png" alt="Sentiment by Rating" className="max-w-full h-auto border border-gray-200 rounded cursor-pointer" />
-            </Zoom>
-            <p className="mt-2 text-sm text-gray-600 text-center">Sentiment analysis based on customer ratings.</p>
-          </div>
+  <div className="flex items-center gap-4 mb-6">
+          <div className="text-sm font-medium text-slate-700">View:</div>
+          <button
+            onClick={() => setViewMode('interactive')}
+            aria-pressed={viewMode === 'interactive'}
+            title="Use interactive charts (recommended)"
+            className={`px-3 py-1 rounded ${viewMode==='interactive'?'bg-blue-600 text-white':'bg-white text-slate-700 border'}`}>
+            Interactive
+          </button>
+          <button
+            onClick={() => setViewMode('static')}
+            aria-pressed={viewMode === 'static'}
+            title="Show the precomputed static PNG visualizations"
+            className={`px-3 py-1 rounded ${viewMode==='static'?'bg-blue-600 text-white':'bg-white text-slate-700 border'}`}>
+            Static PNGs
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-8">
+          {viewMode === 'interactive' ? (
+            <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
+              <ChartComponent />
+            </div>
+          ) : (
+            <>
+              <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
+                <h2 className="text-lg font-bold mb-2 text-[#0047ab]">Sentiment Distribution (Cleaned Text)</h2>
+                <Zoom>
+                  <img src="/sentiment_distribution_cleaned.png" alt="Sentiment Distribution" className="max-w-full h-auto border border-gray-200 rounded cursor-pointer" />
+                </Zoom>
+                <p className="mt-2 text-sm text-gray-600 text-center">Shows the overall distribution of positive, negative, and neutral feedback.</p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
+                <h2 className="text-lg font-bold mb-2 text-[#0047ab]">Sentiment by Category (Cleaned)</h2>
+                <Zoom>
+                  <img src="/sentiment_by_category_cleaned.png" alt="Sentiment by Category" className="max-w-full h-auto border border-gray-200 rounded cursor-pointer" />
+                </Zoom>
+                <p className="mt-2 text-sm text-gray-600 text-center">Breakdown of sentiment across different business categories.</p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-6 flex flex-col items-center">
+                <h2 className="text-lg font-bold mb-2 text-[#0047ab]">Sentiment by Rating (Cleaned)</h2>
+                <Zoom>
+                  <img src="/sentiment_by_rating_cleaned.png" alt="Sentiment by Rating" className="max-w-full h-auto border border-gray-200 rounded cursor-pointer" />
+                </Zoom>
+                <p className="mt-2 text-sm text-gray-600 text-center">Sentiment analysis based on customer ratings.</p>
+              </div>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl shadow-lg p-8 mt-10">
           <div className="mb-8">
