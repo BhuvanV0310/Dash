@@ -19,6 +19,13 @@ const eslintConfig = [
       "build/**",
       "next-env.d.ts",
     ],
+    // Relax a couple of rules that are intentionally permissive in this project
+    // - allow usage of `any` in various utility/parse codepaths that would be noisy to type strictly
+    // - allow unescaped entities in JSX (e.g. apostrophes) where we intentionally use them
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+      "react/no-unescaped-entities": "off",
+    },
   },
 ];
 

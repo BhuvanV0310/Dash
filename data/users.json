@@ -22,5 +22,11 @@
     "passwordHash": "$2a$10$F9aVwfg76yzq7xbw2XkpJ.QsbmM8QTmA0I9CVqiqN9FeyyDttJZJq",
     "role": "user",
     "createdAt": "2025-10-09T06:03:06.183Z"
+  },
+  {
+    "email": "vermatanmay661@gmail.com",
+    "passwordHash": "$2a$10$SC58rpMvrtMfYJrSKcNt3uFieShuPxCANIa7zGbeCtPmP1Iw.gcCW",
+    "role": "user",
+    "createdAt": "2025-10-10T18:56:21.358Z"
   }
 ]
